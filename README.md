@@ -73,7 +73,10 @@ cargo run -- client 127.0.0.1:8080
 
 Note: Replace `127.0.0.1:8080` with the server's IP and port.
 
-Enter messages in the terminal to send them to the `server`. Type exit to close the client.
+Enter a non-empty name when prompted, then enter messages to send them to the
+`server`. Each message is displayed on the server with the name and the
+client's IP address and port. Type `exit` to close the client. The server
+displays messages locally; it does not broadcast them to other clients.
 
 ## Example Usage
 

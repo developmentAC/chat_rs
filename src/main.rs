@@ -1,8 +1,7 @@
 // Import necessary modules for command-line arguments, networking, threading, and input/output
 use colored::Colorize;
 use std::env;
-use std::io::Read;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 
@@ -70,15 +69,18 @@ fn get_local_ip() -> Option<IpAddr> {
 
 // Function to handle communication with a connected client
 // This function runs in a separate thread for each client
-fn handle_client(mut stream: TcpStream) {
-    let mut buffer = [0; 512]; // Buffer to store incoming data
-    loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break, // Connection closed by the client
-            Ok(_) => {
-                let message = String::from_utf8_lossy(&buffer); // Convert bytes to a string
-                // println!("  Received: {}", message); // Print the received message
-                let msg = format!("\t Received: {message}");
+fn handle_client(stream: TcpStream) {
+    let peer = match stream.peer_addr() {
+        Ok(peer) => peer,
+        Err(e) => {
+            eprintln!("Failed to get client address: {}", e);
+            return;
+        }
+    };
+    for line in BufReader::new(stream).lines() {
+        match line {
+            Ok(message) => {
+                let msg = format!("\t Received from {peer}: {message}");
                 colour_print(&msg, "yellow");
             }
             Err(e) => {
@@ -87,6 +89,32 @@ fn handle_client(mut stream: TcpStream) {
             }
         }
     }
+}
+
+fn read_username(reader: &mut impl BufRead, output: &mut impl Write) -> io::Result<Option<String>> {
+    let mut input = String::new();
+    loop {
+        write!(output, "\t Enter your name: ")?;
+        output.flush()?;
+        input.clear();
+        if reader.read_line(&mut input)? == 0 {
+            return Ok(None);
+        }
+        let name = input.trim();
+        if !name.is_empty() && !name.chars().any(char::is_control) {
+            return Ok(Some(name.to_owned()));
+        }
+        writeln!(output, "\t Please enter a name without control characters.")?;
+    }
+}
+
+fn send_message(stream: &mut impl Write, username: &str, message: &str) -> io::Result<()> {
+    writeln!(
+        stream,
+        "{}: {}",
+        username,
+        message.trim_end_matches(['\r', '\n'])
+    )
 }
 
 // Function to start the server
@@ -118,26 +146,72 @@ fn start_client(address: &str) {
     println!("\t Connected to server at {}", address);
 
     let stdin = io::stdin(); // Standard input for user input
+    let mut stdin = stdin.lock();
+    let Some(username) =
+        read_username(&mut stdin, &mut io::stdout()).expect("Failed to read user name")
+    else {
+        return;
+    };
     let mut input = String::new(); // Buffer to store user input
 
     loop {
         print!("\t Enter a message: "); // Prompt the user for input
         io::stdout().flush().unwrap(); // Ensure the prompt is displayed immediately
         input.clear(); // Clear the input buffer
-        stdin.read_line(&mut input).unwrap(); // Read user input
-
-        if input.trim() == "exit" {
-            // Exit the loop if the user types "exit"
-            // stream.write_all(input.as_bytes()).expect("Failed to send message :-("); // Send the message to the server
-            stream
-                .write_all("Your correspondent has exited the connection ...".as_bytes())
-                .expect("Failed to send message :-("); // Send the message to the server
+        if stdin.read_line(&mut input).expect("Failed to read message") == 0 {
             break;
         }
 
-        stream
-            .write_all(input.as_bytes())
+        if input.trim() == "exit" {
+            // Exit the loop if the user types "exit"
+            send_message(
+                &mut stream,
+                &username,
+                "Your correspondent has exited the connection ...",
+            )
             .expect("Failed to send message :-("); // Send the message to the server
+            break;
+        }
+
+        send_message(&mut stream, &username, &input).expect("Failed to send message :-("); // Send the message to the server
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_username, send_message};
+    use std::io::Cursor;
+
+    #[test]
+    fn username_reprompts_for_invalid_input_and_trims_whitespace() {
+        let mut input = Cursor::new(b" \ninvalid\x1bname\n Alice \r\n");
+        let mut output = Vec::new();
+
+        assert_eq!(
+            read_username(&mut input, &mut output).unwrap().as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            String::from_utf8(output)
+                .unwrap()
+                .matches("Please enter")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn username_eof_exits_without_a_name() {
+        let mut input = Cursor::new(b"");
+        assert_eq!(read_username(&mut input, &mut Vec::new()).unwrap(), None);
+    }
+
+    #[test]
+    fn messages_include_the_name_and_one_line_ending() {
+        let mut output = Vec::new();
+        send_message(&mut output, "Alice", "Hello!\r\n").unwrap();
+        send_message(&mut output, "Bob", "Goodbye").unwrap();
+        assert_eq!(output, b"Alice: Hello!\nBob: Goodbye\n");
     }
 }
 
